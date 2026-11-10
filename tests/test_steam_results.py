@@ -3,12 +3,14 @@
 
 import math
 
+import pandas as pd
 import pytest
 
 from tests.mock_modelica_reader import MockModelicaReader
 from urbanopt_des.steam_results import (
     PlantWaterSide,
     SteamResults,
+    boiler_efficiency_sensitivity,
     compare_steam_scenarios,
     compare_to_targets,
     saturated_liquid_enthalpy,
@@ -279,3 +281,36 @@ def test_water_side_without_losses_and_hot_feedwater():
 def test_water_side_validation(kwargs, match):
     with pytest.raises(ValueError, match=match):
         PlantWaterSide(**kwargs)
+
+
+def test_boiler_efficiency_sensitivity():
+    scenarios = pd.DataFrame(
+        {
+            "Total energy in (fuel, LHV) [GJ]": [100.0, 120.0],
+            "Boiler useful heat [GJ]": [70.0, 84.0],
+            "Delivered to buildings [GJ]": [63.0, 63.0],
+            "CO2 [t]": [5.0, 6.0],
+            "Peak fuel rate [kW]": [10.0, 12.0],
+            "Total water use [m3]": [0.0, 50.0],
+        },
+        index=pd.Index(["S0", "S4"], name="Scenario"),
+    )
+    df = boiler_efficiency_sensitivity(scenarios, [0.70, 0.84])
+    assert list(df.index.get_level_values(1).unique()) == [70.0, 84.0]
+    # unchanged at the simulated efficiency
+    assert df.loc[("S4", 70.0), "Total energy in (fuel, LHV) [GJ]"] == pytest.approx(120.0)
+    assert df.loc[("S4", 70.0), "Fuel vs baseline, same efficiency [%]"] == pytest.approx(20.0)
+    # fuel and CO2 scale with 0.70 / 0.84; heat and water do not
+    assert df.loc[("S4", 84.0), "Total energy in (fuel, LHV) [GJ]"] == pytest.approx(100.0)
+    assert df.loc[("S4", 84.0), "CO2 [t]"] == pytest.approx(5.0)
+    assert df.loc[("S4", 84.0), "Total water use [m3]"] == 50.0
+    assert df.loc[("S4", 84.0), "Boiler useful heat [GJ]"] == 84.0
+    assert df.loc[("S0", 84.0), "System efficiency [%]"] == pytest.approx(75.6)
+    # loss penalty is independent of eta; combined penalty is relative to S0 at 70%
+    assert df.loc[("S4", 84.0), "Fuel vs baseline, same efficiency [%]"] == pytest.approx(20.0)
+    assert df.loc[("S4", 84.0), "Fuel vs baseline at 70% [%]"] == pytest.approx(0.0)
+    assert df.loc[("S0", 84.0), "Extra CO2 vs baseline at 70% [t]"] == pytest.approx(5.0 / 1.2 - 5.0)
+    with pytest.raises(ValueError, match="fractions"):
+        boiler_efficiency_sensitivity(scenarios, [1.2])
+    with pytest.raises(KeyError):
+        boiler_efficiency_sensitivity(scenarios, [0.8], baseline="missing")

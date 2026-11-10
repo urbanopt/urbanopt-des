@@ -614,3 +614,61 @@ def compare_steam_scenarios(results: dict[str, SteamResults], baseline: str) -> 
     ]
     df.index.name = "Scenario"
     return df
+
+
+def boiler_efficiency_sensitivity(
+    scenarios: pd.DataFrame,
+    efficiencies: list[float],
+    base_efficiency: float = 0.70,
+    baseline: str | None = None,
+) -> pd.DataFrame:
+    """Rescale steam scenario results to other boiler efficiencies without re-simulating.
+
+    The GMT steam plant uses a constant boiler efficiency (``boi.a = {eta}``), so the fuel rate is
+    the boiler heat divided by eta and nothing else in the model depends on eta. Fuel, CO2, peak
+    fuel and the blowdown/deaerator fuel therefore scale exactly with ``base_efficiency / eta``;
+    heat flows and water use do not change.
+
+    :param scenarios: output of :func:`compare_steam_scenarios` (or the CSV it was saved to), one row per
+        scenario, simulated at ``base_efficiency``
+    :param efficiencies: boiler efficiencies to evaluate, as fractions (e.g., [0.65, 0.70, 0.75, 0.82])
+    :param base_efficiency: boiler efficiency the scenarios were simulated with
+    :param baseline: scenario to compare against; defaults to the first row. Two comparisons are
+        reported: against the baseline at the same efficiency (the effect of losses), and against the
+        baseline at ``base_efficiency`` (the combined effect of losses and boiler efficiency)
+    :return: DataFrame indexed by (Scenario, Boiler efficiency [%])
+    """
+    if not 0 < base_efficiency <= 1 or any(not 0 < e <= 1 for e in efficiencies):
+        raise ValueError("boiler efficiencies must be fractions in (0, 1]")
+    baseline = scenarios.index[0] if baseline is None else baseline
+    if baseline not in scenarios.index:
+        raise KeyError(f"baseline {baseline!r} is not in scenarios")
+    fuel = "Total energy in (fuel, LHV) [GJ]"
+    scaled = [fuel, "CO2 [t]", "Peak fuel rate [kW]", "Blowdown and deaerator fuel [GJ]"]
+    kept = [
+        "Delivered to buildings [GJ]",
+        "Boiler useful heat [GJ]",
+        "Total water use [m3]",
+    ]
+    ref_fuel = scenarios.loc[baseline, fuel]
+    ref_co2 = scenarios.loc[baseline, "CO2 [t]"]
+    rows = []
+    for eta in efficiencies:
+        f = base_efficiency / eta
+        df = pd.DataFrame(index=scenarios.index)
+        for col in scaled:
+            if col in scenarios.columns:
+                df[col] = scenarios[col] * f
+        for col in kept:
+            if col in scenarios.columns:
+                df[col] = scenarios[col]
+        df["Fuel [MWh]"] = df[fuel] / 3.6
+        df["System efficiency [%]"] = 100 * df["Delivered to buildings [GJ]"] / df[fuel]
+        df["Fuel vs baseline, same efficiency [%]"] = 100 * (df[fuel] / df.loc[baseline, fuel] - 1)
+        df[f"Fuel vs baseline at {100 * base_efficiency:.0f}% [%]"] = 100 * (df[fuel] / ref_fuel - 1)
+        df[f"Extra CO2 vs baseline at {100 * base_efficiency:.0f}% [t]"] = df["CO2 [t]"] - ref_co2
+        df["Boiler efficiency [%]"] = 100 * eta
+        rows.append(df.reset_index())
+    out = pd.concat(rows, ignore_index=True)
+    first = out.columns[0]
+    return out.rename(columns={first: "Scenario"}).set_index(["Scenario", "Boiler efficiency [%]"])
