@@ -26,13 +26,34 @@ jobs:
           else
             echo "needs_checkout=false" >> $GITHUB_OUTPUT
           fi
+      - name: Check which geojson-modelica-translator branch to test
+        id: gmt_ref
+        if: steps.check_gmt.outputs.needs_checkout == 'true'
+        env:
+          # Passed via env, never inlined into the script: branch names are untrusted input.
+          # head_ref/base_ref are only set on pull_request events; on push, use the pushed branch.
+          PR_HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+          PR_BASE_BRANCH: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          # Paired branches: a branch here that depends on unmerged GMT work is tested against the GMT branch
+          # named like this branch (or this PR's head branch), else like the PR's base branch, else develop.
+          remote="https://github.com/urbanopt/geojson-modelica-translator.git"
+          branch=develop
+          for candidate in "${PR_HEAD_BRANCH}" "${PR_BASE_BRANCH}"; do
+            if [ -n "${candidate}" ] && git ls-remote --exit-code --heads "${remote}" "refs/heads/${candidate}" >/dev/null 2>&1; then
+              branch="${candidate}"
+              break
+            fi
+          done
+          echo "Using geojson-modelica-translator branch: ${branch}"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
       - name: Checkout geojson-modelica-translator
         if: steps.check_gmt.outputs.needs_checkout == 'true'
         uses: actions/checkout@v7
         with:
           repository: urbanopt/geojson-modelica-translator
-          # TODO: temporary. Point back to `develop` once the GMT `steam-loss` branch is merged down.
-          ref: steam-loss
+          ref: ${{ steps.gmt_ref.outputs.branch }}
           path: geojson-modelica-translator
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7
